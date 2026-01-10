@@ -12,10 +12,17 @@ def main():
     product = " ".join(keywords)
 
     try:
-        prices = fetch_prices(product)
+        result = fetch_prices(product)
     except Exception as e:
         print("Error fetching prices:", e)
         return
+
+    # fetch_prices now returns (prices, used_mock) or ({}, False) when none found
+    if isinstance(result, tuple) and len(result) == 2:
+        prices, used_mock = result
+    else:
+        # backwards compatibility: older fetchers returning dict only
+        prices, used_mock = result, False
 
     if not prices:
         print("Error: No prices found. Try a different product name.")
@@ -33,6 +40,8 @@ def main():
     print(f"Product: {product}")
     print(f"Platform: {platform}")
     print(f"Price: ₹{price}")
+    if used_mock:
+        print("Note: These are mock prices (USE_MOCK_PRICES=1).")
 
 if __name__ == "__main__":
     main()
