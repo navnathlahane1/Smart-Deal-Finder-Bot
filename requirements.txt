@@ -1,0 +1,6 @@
+flask
+requests
+beautifulsoup4
+nltk
+scikit-learn
+pandas
