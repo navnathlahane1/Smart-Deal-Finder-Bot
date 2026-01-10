@@ -177,3 +177,86 @@ def scrape_flipkart_playwright(product: str, headless: bool = True) -> Optional[
             return None
         finally:
             browser.close()
+
+
+    def scrape_croma_playwright(product: str, headless: bool = True) -> Optional[int]:
+        if sync_playwright is None:
+            return None
+
+        query = product.replace(" ", "+")
+        url = f"https://www.croma.com/search/?text={query}"
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=headless)
+            page = browser.new_page()
+            try:
+                page.goto(url, timeout=15000)
+                # try product card selectors
+                card_sels = ['div.product', 'div.product-list-item', 'div.cat-prod']
+                price_sels = ['span.price', 'span.product-final-price', 'span.final-price']
+                for cs in card_sels:
+                    cards = page.query_selector_all(cs)
+                    for card in cards:
+                        try:
+                            title = card.inner_text().lower()
+                        except Exception:
+                            continue
+                        if not all(t.lower() in title for t in product.split() if t):
+                            continue
+                        for ps in price_sels:
+                            try:
+                                el = card.query_selector(ps)
+                                text = el.inner_text() if el else None
+                                val = _extract_digits(text)
+                                if val:
+                                    return val
+                            except Exception:
+                                continue
+                text = page.content()
+                m = re.search(r"₹\s?([\d,]+)", text)
+                if m:
+                    return int(re.sub(r"[^\d]", "", m.group(1)))
+                return None
+            finally:
+                browser.close()
+
+
+    def scrape_reliance_playwright(product: str, headless: bool = True) -> Optional[int]:
+        if sync_playwright is None:
+            return None
+
+        query = product.replace(" ", "%20")
+        url = f"https://www.reliancedigital.in/search?q={query}"
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=headless)
+            page = browser.new_page()
+            try:
+                page.goto(url, timeout=15000)
+                card_sels = ['div.prod-name', 'div.plp__product-card', 'li.product-item']
+                price_sels = ['span.price', 'span.pdpPrice', 'div.price']
+                for cs in card_sels:
+                    cards = page.query_selector_all(cs)
+                    for card in cards:
+                        try:
+                            title = card.inner_text().lower()
+                        except Exception:
+                            continue
+                        if not all(t.lower() in title for t in product.split() if t):
+                            continue
+                        for ps in price_sels:
+                            try:
+                                el = card.query_selector(ps)
+                                text = el.inner_text() if el else None
+                                val = _extract_digits(text)
+                                if val:
+                                    return val
+                            except Exception:
+                                continue
+                text = page.content()
+                m = re.search(r"₹\s?([\d,]+)", text)
+                if m:
+                    return int(re.sub(r"[^\d]", "", m.group(1)))
+                return None
+            finally:
+                browser.close()
