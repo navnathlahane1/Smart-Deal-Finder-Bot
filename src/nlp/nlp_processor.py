@@ -7,11 +7,19 @@ import nltk
 from nltk.corpus import stopwords
 from nltk.tokenize import word_tokenize
 
-# ensure required NLTK resources are available
-nltk.download('punkt')
+
+def _ensure_nltk_resource(resource_path):
+    try:
+        nltk.data.find(resource_path)
+    except LookupError:
+        nltk.download(resource_path.split('/')[-1])
+
+
+# ensure required NLTK resources are available (no-op if already present)
+_ensure_nltk_resource('tokenizers/punkt')
 # some environments require the "punkt_tab" tokenizer for language-specific punkt data
-nltk.download('punkt_tab')
-nltk.download('stopwords')
+_ensure_nltk_resource('tokenizers/punkt_tab')
+_ensure_nltk_resource('corpora/stopwords')
 
 def extract_keywords(query):
     stop_words = set(stopwords.words('english'))
