@@ -7,11 +7,53 @@ import nltk
 from nltk.corpus import stopwords
 from nltk.tokenize import word_tokenize
 
-# ensure required NLTK resources are available
-nltk.download('punkt')
-# some environments require the "punkt_tab" tokenizer for language-specific punkt data
-nltk.download('punkt_tab')
-nltk.download('stopwords')
+
+# NOTE: NLTK downloads were moved to scripts/setup_nltk.py to avoid runtime
+# network calls. If resources are missing, raise a clear error directing the
+# developer to run the bootstrap script.
+_NLTK_INITED = False
+
+
+def _ensure_nltk_available():
+    """Ensure required NLTK resources are available.
+
+    Tries to find the resources and will attempt a one-time automatic
+    download if they are missing. If automatic download fails, a
+    RuntimeError is raised instructing the developer to run the
+    bootstrap script.
+    """
+    global _NLTK_INITED
+    if _NLTK_INITED:
+        return
+
+    try:
+        nltk.data.find('tokenizers/punkt')
+        nltk.data.find('corpora/stopwords')
+        _NLTK_INITED = True
+        return
+    except LookupError:
+        # Attempt a limited automatic download to improve developer UX.
+        try:
+            nltk.download('punkt', quiet=True)
+            nltk.download('stopwords', quiet=True)
+            # Some environments may require punkt_tab as well.
+            try:
+                nltk.data.find('tokenizers/punkt_tab')
+            except LookupError:
+                nltk.download('punkt_tab', quiet=True)
+
+            # verify
+            nltk.data.find('tokenizers/punkt')
+            nltk.data.find('corpora/stopwords')
+            _NLTK_INITED = True
+            return
+        except Exception as e:
+            raise RuntimeError(
+                "Missing NLTK resources and automatic download failed. Run: python3 scripts/setup_nltk.py"
+            ) from e
+
+
+_ensure_nltk_available()
 
 def extract_keywords(query):
     stop_words = set(stopwords.words('english'))
