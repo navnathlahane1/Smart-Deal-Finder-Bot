@@ -8,6 +8,15 @@ It requires `playwright` to be installed and browsers to be installed via
 from typing import Optional
 import os
 import re
+import logging
+
+
+# configure logger for scraper modules; debug mode enabled via SCRAPER_DEBUG=1
+logger = logging.getLogger(__name__)
+if os.getenv('SCRAPER_DEBUG', '0') == '1':
+    logging.basicConfig(level=logging.DEBUG)
+else:
+    logging.basicConfig(level=logging.INFO)
 
 try:
     from playwright.sync_api import sync_playwright
@@ -108,7 +117,8 @@ def scrape_amazon_playwright(product: str, headless: bool = True) -> Optional[in
                 if val >= int(os.getenv('MIN_PRICE', '1000')):
                     return val
             return None
-        except Exception:
+        except Exception as e:
+            logger.debug("scrape_amazon_playwright failed", exc_info=True)
             return None
         finally:
             browser.close()
@@ -174,89 +184,96 @@ def scrape_flipkart_playwright(product: str, headless: bool = True) -> Optional[
                     return val
             return None
         except Exception:
+            logger.debug("scrape_flipkart_playwright failed", exc_info=True)
             return None
         finally:
             browser.close()
 
 
-    def scrape_croma_playwright(product: str, headless: bool = True) -> Optional[int]:
-        if sync_playwright is None:
-            return None
+def scrape_croma_playwright(product: str, headless: bool = True) -> Optional[int]:
+    if sync_playwright is None:
+        return None
 
-        query = product.replace(" ", "+")
-        url = f"https://www.croma.com/search/?text={query}"
+    query = product.replace(" ", "+")
+    url = f"https://www.croma.com/search/?text={query}"
 
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=headless)
-            page = browser.new_page()
-            try:
-                page.goto(url, timeout=15000)
-                # try product card selectors
-                card_sels = ['div.product', 'div.product-list-item', 'div.cat-prod']
-                price_sels = ['span.price', 'span.product-final-price', 'span.final-price']
-                for cs in card_sels:
-                    cards = page.query_selector_all(cs)
-                    for card in cards:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless)
+        page = browser.new_page()
+        try:
+            page.goto(url, timeout=15000)
+            # try product card selectors
+            card_sels = ['div.product', 'div.product-list-item', 'div.cat-prod']
+            price_sels = ['span.price', 'span.product-final-price', 'span.final-price']
+            for cs in card_sels:
+                cards = page.query_selector_all(cs)
+                for card in cards:
+                    try:
+                        title = card.inner_text().lower()
+                    except Exception:
+                        continue
+                    if not all(t.lower() in title for t in product.split() if t):
+                        continue
+                    for ps in price_sels:
                         try:
-                            title = card.inner_text().lower()
+                            el = card.query_selector(ps)
+                            text = el.inner_text() if el else None
+                            val = _extract_digits(text)
+                            if val:
+                                return val
                         except Exception:
                             continue
-                        if not all(t.lower() in title for t in product.split() if t):
-                            continue
-                        for ps in price_sels:
-                            try:
-                                el = card.query_selector(ps)
-                                text = el.inner_text() if el else None
-                                val = _extract_digits(text)
-                                if val:
-                                    return val
-                            except Exception:
-                                continue
-                text = page.content()
-                m = re.search(r"₹\s?([\d,]+)", text)
-                if m:
-                    return int(re.sub(r"[^\d]", "", m.group(1)))
-                return None
-            finally:
-                browser.close()
-
-
-    def scrape_reliance_playwright(product: str, headless: bool = True) -> Optional[int]:
-        if sync_playwright is None:
+            text = page.content()
+            m = re.search(r"₹\s?([\d,]+)", text)
+            if m:
+                return int(re.sub(r"[^\d]", "", m.group(1)))
             return None
+        except Exception:
+            logger.debug("scrape_croma_playwright failed", exc_info=True)
+            return None
+        finally:
+            browser.close()
 
-        query = product.replace(" ", "%20")
-        url = f"https://www.reliancedigital.in/search?q={query}"
 
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=headless)
-            page = browser.new_page()
-            try:
-                page.goto(url, timeout=15000)
-                card_sels = ['div.prod-name', 'div.plp__product-card', 'li.product-item']
-                price_sels = ['span.price', 'span.pdpPrice', 'div.price']
-                for cs in card_sels:
-                    cards = page.query_selector_all(cs)
-                    for card in cards:
+def scrape_reliance_playwright(product: str, headless: bool = True) -> Optional[int]:
+    if sync_playwright is None:
+        return None
+
+    query = product.replace(" ", "%20")
+    url = f"https://www.reliancedigital.in/search?q={query}"
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless)
+        page = browser.new_page()
+        try:
+            page.goto(url, timeout=15000)
+            card_sels = ['div.prod-name', 'div.plp__product-card', 'li.product-item']
+            price_sels = ['span.price', 'span.pdpPrice', 'div.price']
+            for cs in card_sels:
+                cards = page.query_selector_all(cs)
+                for card in cards:
+                    try:
+                        title = card.inner_text().lower()
+                    except Exception:
+                        continue
+                    if not all(t.lower() in title for t in product.split() if t):
+                        continue
+                    for ps in price_sels:
                         try:
-                            title = card.inner_text().lower()
+                            el = card.query_selector(ps)
+                            text = el.inner_text() if el else None
+                            val = _extract_digits(text)
+                            if val:
+                                return val
                         except Exception:
                             continue
-                        if not all(t.lower() in title for t in product.split() if t):
-                            continue
-                        for ps in price_sels:
-                            try:
-                                el = card.query_selector(ps)
-                                text = el.inner_text() if el else None
-                                val = _extract_digits(text)
-                                if val:
-                                    return val
-                            except Exception:
-                                continue
-                text = page.content()
-                m = re.search(r"₹\s?([\d,]+)", text)
-                if m:
-                    return int(re.sub(r"[^\d]", "", m.group(1)))
-                return None
-            finally:
-                browser.close()
+            text = page.content()
+            m = re.search(r"₹\s?([\d,]+)", text)
+            if m:
+                return int(re.sub(r"[^\d]", "", m.group(1)))
+            return None
+        except Exception:
+            logger.debug("scrape_reliance_playwright failed", exc_info=True)
+            return None
+        finally:
+            browser.close()

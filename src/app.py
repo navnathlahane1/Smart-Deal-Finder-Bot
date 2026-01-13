@@ -1,9 +1,21 @@
-from chatbot.chatbot import get_user_query
-from nlp.nlp_processor import extract_keywords
-from scraper.scraper import fetch_prices
-from ml.price_model import find_best_deal
-from database.db_manager import init_db, save_price, fetch_price_history
-from visualization.price_graph import plot_price_history
+try:
+    # when imported as package in tests
+    from src.chatbot.chatbot import get_user_query
+    from src.nlp.nlp_processor import extract_keywords
+    from src.scraper.scraper import fetch_prices
+    from src.ml.price_model import find_best_deal
+    from src.database.db_manager import init_db, save_price, fetch_price_history
+    from src.visualization.price_graph import plot_price_history
+except Exception:
+    # when run as a script (python3 src/app.py)
+    from chatbot.chatbot import get_user_query
+    from nlp.nlp_processor import extract_keywords
+    from scraper.scraper import fetch_prices
+    from ml.price_model import find_best_deal
+    from database.db_manager import init_db, save_price, fetch_price_history
+    from visualization.price_graph import plot_price_history
+import os
+ 
 
 def main():
     init_db()
@@ -18,20 +30,29 @@ def main():
         print("Error fetching prices:", e)
         return
 
-    # fetch_prices may return a dict or a (dict, used_mock) tuple
+    # result is (list_of_results, used_mock)
     if isinstance(result, tuple) and len(result) == 2:
-        prices, used_mock = result
+        results, used_mock = result
     else:
-        prices, used_mock = result, False
+        results, used_mock = result, False
 
-    if not prices:
+    if not results:
         print("Error: No prices found. Try a different product name.")
         return
 
-    for platform, price in prices.items():
-        save_price(product, platform, price)
+    # Save prices and print returned websites and links
+    prices_for_model = {}
+    top_n = int(os.getenv('TOP_N', '3'))
+    print(f"\nFound prices (top {top_n}) from the following sites:")
+    for r in results[:top_n]:
+        platform = r.get('platform')
+        price = r.get('price')
+        url = r.get('url')
+        print(f"- {platform}: ₹{price} -> {url}")
+        save_price(product, platform, price, url=url)
+        prices_for_model[platform] = price
 
-    best_platform, best_price = find_best_deal(prices)
+    best_platform, best_price = find_best_deal(results)
 
     print("\nBest Deal Found:")
     print(f"Product: {product}")

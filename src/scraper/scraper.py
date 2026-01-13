@@ -9,6 +9,17 @@ from bs4 import BeautifulSoup
 import re
 import os
 import time
+import logging
+from difflib import SequenceMatcher
+from urllib.parse import urljoin, urlparse, urlunparse
+
+
+# logging: enable debug via SCRAPER_DEBUG=1
+logger = logging.getLogger(__name__)
+if os.getenv('SCRAPER_DEBUG', '0') == '1':
+    logging.basicConfig(level=logging.DEBUG)
+else:
+    logging.basicConfig(level=logging.INFO)
 from .real_scraper import (
     scrape_amazon_playwright,
     scrape_flipkart_playwright,
@@ -25,6 +36,64 @@ HEADERS = {
     "Chrome/120.0 Safari/537.36"
 }
 
+
+def _choose_product_anchor(card, product_tokens, price_tag=None, preferred_paths=None):
+    """Return the best href from anchors inside `card`.
+    Preference order:
+    - anchors whose text contains any product token
+    - anchors whose href contains preferred path segments
+    - anchors that are ancestors of the price_tag
+    - anchors nearest to the price_tag (same parent or previous sibling)
+    - first anchor fallback
+    """
+    anchors = card.select('a')
+    if not anchors:
+        return None
+
+    # 1) anchors with product token in text
+    for a in anchors:
+        text = (a.get_text(separator=' ').strip() or '').lower()
+        if any(tok in text for tok in product_tokens):
+            href = a.get('href')
+            if href:
+                return href
+
+    # 2) anchors with preferred path segments in href
+    if preferred_paths:
+        for a in anchors:
+            href = a.get('href')
+            if href and any(p in href for p in preferred_paths):
+                return href
+
+    # 3) anchor that contains the price_tag
+    if price_tag is not None:
+        for a in anchors:
+            try:
+                if price_tag in a.descendants:
+                    href = a.get('href')
+                    if href:
+                        return href
+            except Exception:
+                continue
+
+    # 4) nearest anchor heuristic: same parent as price_tag or nearby
+    if price_tag is not None:
+        p_parent = getattr(price_tag, 'parent', None)
+        if p_parent:
+            for a in anchors:
+                if a.parent == p_parent:
+                    href = a.get('href')
+                    if href:
+                        return href
+
+    # 5) fallback: first anchor with href
+    for a in anchors:
+        href = a.get('href')
+        if href:
+            return href
+
+    return None
+
 def scrape_amazon(product):
     try:
         query = product.replace(" ", "+")
@@ -32,9 +101,11 @@ def scrape_amazon(product):
         # if enabled, prefer headless browser scraping to render JS-heavy pages
         if os.getenv("USE_HEADLESS", "0") == "1":
             headless = os.getenv("HEADLESS", "1") == "1"
+            logger.info("Attempting headless Amazon scrape (headless=%s)", headless)
             val = scrape_amazon_playwright(product, headless=headless)
             if val:
                 return val
+            logger.debug("Headless Amazon scrape returned no result, falling back to requests-based scraping")
 
         # simple retry to avoid transient network issues
         for _ in range(2):
@@ -50,7 +121,7 @@ def scrape_amazon(product):
 
         # Prefer per-result parsing: find result items and match title to query
         product_tokens = [t.lower() for t in product.split() if t]
-        min_price = int(os.getenv("MIN_PRICE", "1000"))
+        min_price = int(os.getenv("MIN_PRICE", "1"))
         # brand-specific minimums
         brand_mins = {
             'iphone': 20000,
@@ -91,9 +162,20 @@ def scrape_amazon(product):
                 if price:
                     val = int(price)
                     if val >= min_price:
+                        # try to extract product link from anchors in the result
+                        url = None
+                        try:
+                            pref = ['/dp/', '/gp/product/']
+                            chosen = _choose_product_anchor(r, product_tokens, price_tag=price_el, preferred_paths=pref)
+                            if chosen:
+                                full = urljoin('https://www.amazon.in', chosen)
+                                p = urlparse(full)
+                                url = urlunparse((p.scheme, p.netloc, p.path, '', '', ''))
+                        except Exception:
+                            url = None
                         if os.getenv("SCRAPER_DEBUG", "0") == "1":
-                            print(f"[AMAZON] matched title='{title}' sim={sim} price={val}")
-                        return val
+                            print(f"[AMAZON] matched title='{title}' sim={sim} price={val} url={url}")
+                        return (val, url) if url else val
 
         # fallback: global regex but enforce min_price
         text = soup.get_text()
@@ -120,9 +202,11 @@ def scrape_flipkart(product):
         url = f"https://www.flipkart.com/search?q={query}"
         if os.getenv("USE_HEADLESS", "0") == "1":
             headless = os.getenv("HEADLESS", "1") == "1"
+            logger.info("Attempting headless Flipkart scrape (headless=%s)", headless)
             val = scrape_flipkart_playwright(product, headless=headless)
             if val:
                 return val
+            logger.debug("Headless Flipkart scrape returned no result, falling back to requests-based scraping")
 
         for _ in range(2):
             response = requests.get(url, headers=HEADERS, timeout=10)
@@ -136,7 +220,8 @@ def scrape_flipkart(product):
         soup = BeautifulSoup(response.text, "lxml")
 
         # Try to locate product cards and extract price from the most relevant card
-        min_price = int(os.getenv("MIN_PRICE", "1000"))
+        min_price = int(os.getenv("MIN_PRICE", "1"))
+        product_tokens = [t.lower() for t in product.split() if t]
         # brand-specific minimums to avoid obviously false low prices
         brand_mins = {
             'iphone': 20000,
@@ -151,7 +236,6 @@ def scrape_flipkart(product):
                 break
         if brand_min:
             min_price = max(min_price, brand_min)
-        product_tokens = [t.lower() for t in product.split() if t]
 
         container_selectors = [
             'div._1AtVbE',
@@ -188,24 +272,40 @@ def scrape_flipkart(product):
 
                 has_token = any(tok in title for tok in product_tokens)
 
+                if os.getenv("SCRAPER_DEBUG", "0") == "1":
+                    print(f"[FLIPKART] card title='{title}' sim={sim} has_token={has_token} has_numeric_match={has_numeric_match}")
+
                 if not has_token and not has_numeric_match:
                     continue
 
-                if sim < min_similarity and not has_numeric_match:
-                    # not similar enough
+                if sim < min_similarity and not has_numeric_match and not has_token:
+                    # not similar enough (allow match if product token is present)
                     continue
 
                 # look for price inside this card
                 for ps in price_selectors:
                     price_tag = card.select_one(ps)
                     if price_tag and price_tag.text:
+                        if os.getenv("SCRAPER_DEBUG", "0") == "1":
+                            print(f"[FLIPKART] found price_tag selector={ps} text={price_tag.text}")
                         price = re.sub(r"[^\d]", "", price_tag.text)
                         if price:
                             val = int(price)
                             if val >= min_price:
+                                # try to extract product link; prefer product-like paths
+                                url = None
+                                try:
+                                    pref = ['/p/', '/itm', '/product']
+                                    chosen = _choose_product_anchor(card, product_tokens, price_tag=price_tag, preferred_paths=pref)
+                                    if chosen:
+                                        full = urljoin('https://www.flipkart.com', chosen)
+                                        p = urlparse(full)
+                                        url = urlunparse((p.scheme, p.netloc, p.path, '', '', ''))
+                                except Exception:
+                                    url = None
                                 if os.getenv("SCRAPER_DEBUG", "0") == "1":
-                                    print(f"[SCRAPER] matched card title='{title}' sim={sim} price={val}")
-                                return val
+                                    print(f"[SCRAPER] matched card title='{title}' sim={sim} price={val} url={url}")
+                                return (val, url) if url else val
 
         # fallback: global regex but enforce min_price
         text = soup.get_text()
@@ -234,9 +334,11 @@ def scrape_croma(product):
         # playwright option
         if os.getenv("USE_HEADLESS", "0") == "1":
             headless = os.getenv("HEADLESS", "1") == "1"
+            logger.info("Attempting headless Croma scrape (headless=%s)", headless)
             val = scrape_croma_playwright(product, headless=headless)
             if val:
                 return val
+            logger.debug("Headless Croma scrape returned no result, falling back to requests-based scraping")
 
         response = requests.get(url, headers=HEADERS, timeout=10)
         if response.status_code != 200:
@@ -249,7 +351,7 @@ def scrape_croma(product):
         card_selectors = ['div.product', 'div.product-list-item', 'div.cat-prod']
         price_selectors = ['span.price', 'span.product-final-price', 'span.final-price']
 
-        min_price = int(os.getenv('MIN_PRICE', '1000'))
+        min_price = int(os.getenv('MIN_PRICE', '1'))
 
         for cs in card_selectors:
             for card in soup.select(cs):
@@ -263,7 +365,15 @@ def scrape_croma(product):
                         if price:
                             val = int(price)
                             if val >= min_price:
-                                return val
+                                # try to get link
+                                url = None
+                                try:
+                                    chosen = _choose_product_anchor(card, product_tokens, price_tag=el, preferred_paths=['/product/', '/prd/'])
+                                    if chosen:
+                                        url = urljoin('https://www.croma.com', chosen)
+                                except Exception:
+                                    url = None
+                                return (val, url) if url else val
 
         # fallback regex
         m = re.search(r"₹\s?([\d,]+)", response.text)
@@ -284,9 +394,11 @@ def scrape_reliance(product):
 
         if os.getenv("USE_HEADLESS", "0") == "1":
             headless = os.getenv("HEADLESS", "1") == "1"
+            logger.info("Attempting headless Reliance scrape (headless=%s)", headless)
             val = scrape_reliance_playwright(product, headless=headless)
             if val:
                 return val
+            logger.debug("Headless Reliance scrape returned no result, falling back to requests-based scraping")
 
         response = requests.get(url, headers=HEADERS, timeout=10)
         if response.status_code != 200:
@@ -298,7 +410,7 @@ def scrape_reliance(product):
         card_selectors = ['div.prod-name', 'div.plp__product-card', 'li.product-item']
         price_selectors = ['span.price', 'span.pdpPrice', 'div.price']
 
-        min_price = int(os.getenv('MIN_PRICE', '1000'))
+        min_price = int(os.getenv('MIN_PRICE', '1'))
 
         for cs in card_selectors:
             for card in soup.select(cs):
@@ -312,39 +424,80 @@ def scrape_reliance(product):
                         if price:
                             val = int(price)
                             if val >= min_price:
-                                return val
+                                # try to get link; prefer product-like anchors for Croma
+                                url = None
+                                try:
+                                    pref = ['/product/', '/prd/']
+                                    chosen = _choose_product_anchor(card, product_tokens, price_tag=el, preferred_paths=pref)
+                                    if chosen:
+                                        full = urljoin('https://www.reliancedigital.in', chosen)
+                                        p = urlparse(full)
+                                        url = urlunparse((p.scheme, p.netloc, p.path, '', '', ''))
+                                except Exception:
+                                    url = None
+                                return (val, url) if url else val
 
+        # fallback: global regex for reliance
         m = re.search(r"₹\s?([\d,]+)", response.text)
         if m:
             val = int(re.sub(r"[^\d]", "", m.group(1)))
             if val >= min_price:
                 return val
+
         return None
     except Exception:
         return None
 
+
+def _make_search_url(platform, query):
+    q = query.replace(" ", "+")
+    if platform == "Amazon":
+        return f"https://www.amazon.in/s?k={q}"
+    if platform == "Flipkart":
+        return f"https://www.flipkart.com/search?q={query.replace(' ', '%20')}"
+    if platform == "Croma":
+        return f"https://www.croma.com/search/?text={q}"
+    if platform == "RelianceDigital":
+        return f"https://www.reliancedigital.in/search?q={query.replace(' ', '%20')}"
+    return ""
+
+
 def fetch_prices(product):
-    prices = {}
+    results = []
+
+    def _normalize_scrape(res, platform):
+        # scrape functions may return int(price) or (price, url)
+        if not res:
+            return None
+        if isinstance(res, tuple) and len(res) == 2:
+            price, url = res
+        else:
+            price, url = res, None
+        return {"platform": platform, "price": price, "url": url or _make_search_url(platform, product)}
 
     amazon_price = scrape_amazon(product)
-    if amazon_price:
-        prices["Amazon"] = amazon_price
+    a = _normalize_scrape(amazon_price, "Amazon")
+    if a:
+        results.append(a)
 
     flipkart_price = scrape_flipkart(product)
-    if flipkart_price:
-        prices["Flipkart"] = flipkart_price
+    f = _normalize_scrape(flipkart_price, "Flipkart")
+    if f:
+        results.append(f)
 
     croma_price = scrape_croma(product)
-    if croma_price:
-        prices["Croma"] = croma_price
+    c = _normalize_scrape(croma_price, "Croma")
+    if c:
+        results.append(c)
 
     reliance_price = scrape_reliance(product)
-    if reliance_price:
-        prices["RelianceDigital"] = reliance_price
+    r = _normalize_scrape(reliance_price, "RelianceDigital")
+    if r:
+        results.append(r)
 
     used_mock = False
 
-    if not prices:
+    if not results:
         # As a last attempt, try several relaxed query variants to improve coverage
         variants = []
         parts = [p for p in product.split() if p]
@@ -367,22 +520,32 @@ def fetch_prices(product):
             if os.getenv("SCRAPER_DEBUG", "0") == "1":
                 print(f"[SCRAPER] trying relaxed query: '{v}'")
             amazon_price = scrape_amazon(v)
-            if amazon_price and "Amazon" not in prices:
-                prices["Amazon"] = amazon_price
+            a = _normalize_scrape(amazon_price, "Amazon")
+            if a and not any(x['platform'] == 'Amazon' for x in results):
+                results.append(a)
             flipkart_price = scrape_flipkart(v)
-            if flipkart_price and "Flipkart" not in prices:
-                prices["Flipkart"] = flipkart_price
-            if prices:
+            f = _normalize_scrape(flipkart_price, "Flipkart")
+            if f and not any(x['platform'] == 'Flipkart' for x in results):
+                results.append(f)
+            if results:
                 break
 
-    if not prices:
+    if not results:
         # If running in a development environment, allow a mock fallback
         if os.getenv("USE_MOCK_PRICES", "0") == "1":
-            # provide deterministic mock prices for offline/dev usage
-            prices = {"Amazon": 49999, "Flipkart": 47999}
+            results = [
+                {"platform": "Amazon", "price": 49999, "url": _make_search_url("Amazon", product)},
+                {"platform": "Flipkart", "price": 47999, "url": _make_search_url("Flipkart", product)},
+            ]
             used_mock = True
         else:
-            # return empty prices with flag so caller can decide how to proceed
-            return {}, False
+            logger.info("No prices found for '%s' and USE_MOCK_PRICES is not set", product)
+            return [], False
 
-    return prices, used_mock
+    # sort results by price ascending so callers can easily pick top-N
+    try:
+        results = sorted(results, key=lambda r: r.get('price', float('inf')))
+    except Exception:
+        pass
+
+    return results, used_mock

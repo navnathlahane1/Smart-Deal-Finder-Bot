@@ -59,4 +59,18 @@ def extract_keywords(query):
     stop_words = set(stopwords.words('english'))
     words = word_tokenize(query.lower())
     keywords = [w for w in words if w.isalnum() and w not in stop_words]
+
+    # Fallback: if tokenization removed everything (e.g., unusual punctuation
+    # or single-token queries), fall back to a permissive regex-based split
+    # so we still have something to search for.
+    if not keywords:
+        import re
+        tokens = re.findall(r"\w+", query.lower())
+        keywords = [t for t in tokens if t not in stop_words]
+
+    # As a last resort, return the stripped original query so callers have
+    # something to search for instead of an empty product string.
+    if not keywords and query and query.strip():
+        return [query.strip()]
+
     return keywords

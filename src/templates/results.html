@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Results for {{ query }}</title>
+    <link rel="stylesheet" href="/static/style.css">
+  </head>
+  <body>
+    <div class="container">
+      <h1>Results for "{{ query }}"</h1>
+      {% if used_mock %}
+      <div class="warning">Note: using mock prices (development)</div>
+      {% endif %}
+      {% if results %}
+        <ul class="results">
+          {% for r in results %}
+            <li>
+              <div class="site">{{ r.platform }}</div>
+              <div class="price">₹{{ r.price }}</div>
+              <div class="link"><a href="{{ r.url }}" target="_blank">Open product page</a></div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <div>No results found.</div>
+      {% endif %}
+      <p><a href="/">Search again</a></p>
+    </div>
+  </body>
+</html>
