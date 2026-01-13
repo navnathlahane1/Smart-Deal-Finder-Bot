@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, nltk-bootstrap ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: [3.10, 3.11, 3.12]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install pytest flake8 mypy
+
+      - name: Install Playwright browsers (optional)
+        if: contains(github.event.head_commit.message, 'USE_HEADLESS') || env.USE_HEADLESS == '1'
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright
+          npx playwright install --with-deps || playwright install --with-deps
+
+      - name: Run NLTK bootstrap
+        run: |
+          python3 scripts/setup_nltk.py
+
+      - name: Compile check
+        run: python -m compileall -q .
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Run flake8 (blocking)
+        run: flake8 src tests
+
+      - name: Run mypy (blocking)
+        run: mypy --ignore-missing-imports src
+
+  e2e:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || contains(github.ref, 'nltk-bootstrap')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install pytest playwright
+
+      - name: Install Playwright browsers
+        run: |
+          npx playwright install --with-deps || playwright install --with-deps
+
+      - name: Start dev server
+        run: |
+          # start Flask dev server in background for E2E tests
+          python -m src.web &
+          # wait for server to come up
+          for i in {1..15}; do
+            curl -sS http://127.0.0.1:5000/ >/dev/null && break || sleep 1
+          done
+
+      - name: Run Playwright E2E
+        run: |
+          pytest -q tests/e2e/test_web_playwright.py
