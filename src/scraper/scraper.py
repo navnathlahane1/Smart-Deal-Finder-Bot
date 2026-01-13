@@ -94,6 +94,37 @@ def _choose_product_anchor(card, product_tokens, price_tag=None, preferred_paths
 
     return None
 
+
+def _parse_price(text, prefer_currency=True):
+    """Parse a price string like '₹12,499.00' or '12,499' into an integer rupee amount.
+    If `prefer_currency` is True, prefer numbers prefixed with '₹'.
+    Returns None if parsing fails.
+    """
+    if not text:
+        return None
+    # prefer currency-prefixed numbers
+    if prefer_currency:
+        m = re.search(r"₹\s*([\d,]+(?:\.\d+)?)", text)
+        if not m:
+            # do not fall back to non-currency numbers when currency is preferred
+            return None
+        s = m.group(1).replace(',', '')
+        try:
+            val = float(s)
+            return int(round(val))
+        except Exception:
+            return None
+    # fallback: first numeric group with optional decimals
+    m = re.search(r"[\d,]+(?:\.\d+)?", text)
+    if not m:
+        return None
+    s = m.group(0).replace(',', '')
+    try:
+        val = float(s)
+        return int(round(val))
+    except Exception:
+        return None
+
 def scrape_amazon(product):
     try:
         query = product.replace(" ", "+")
@@ -158,10 +189,8 @@ def scrape_amazon(product):
 
             price_el = r.select_one("span.a-offscreen") or r.select_one("span.a-price .a-offscreen")
             if price_el and price_el.text:
-                price = re.sub(r"[^\d]", "", price_el.text)
-                if price:
-                    val = int(price)
-                    if val >= min_price:
+                val = _parse_price(price_el.text, prefer_currency=True)
+                if val is not None and val >= min_price:
                         # try to extract product link from anchors in the result
                         url = None
                         try:
@@ -179,13 +208,9 @@ def scrape_amazon(product):
 
         # fallback: global regex but enforce min_price
         text = soup.get_text()
-        m = re.search(r"₹\s?([\d,]+)", text)
-        if m:
-            price = re.sub(r"[^\d]", "", m.group(1))
-            if price:
-                val = int(price)
-                if val >= min_price:
-                    return val
+        val = _parse_price(text, prefer_currency=True)
+        if val is not None and val >= min_price:
+            return val
 
         # debug: optionally save HTML for inspection
         if os.getenv("SCRAPER_DEBUG", "0") == "1":
@@ -288,34 +313,28 @@ def scrape_flipkart(product):
                     if price_tag and price_tag.text:
                         if os.getenv("SCRAPER_DEBUG", "0") == "1":
                             print(f"[FLIPKART] found price_tag selector={ps} text={price_tag.text}")
-                        price = re.sub(r"[^\d]", "", price_tag.text)
-                        if price:
-                            val = int(price)
-                            if val >= min_price:
-                                # try to extract product link; prefer product-like paths
+                        val = _parse_price(price_tag.text, prefer_currency=True)
+                        if val is not None and val >= min_price:
+                            # try to extract product link; prefer product-like paths
+                            url = None
+                            try:
+                                pref = ['/p/', '/itm', '/product']
+                                chosen = _choose_product_anchor(card, product_tokens, price_tag=price_tag, preferred_paths=pref)
+                                if chosen:
+                                    full = urljoin('https://www.flipkart.com', chosen)
+                                    p = urlparse(full)
+                                    url = urlunparse((p.scheme, p.netloc, p.path, '', '', ''))
+                            except Exception:
                                 url = None
-                                try:
-                                    pref = ['/p/', '/itm', '/product']
-                                    chosen = _choose_product_anchor(card, product_tokens, price_tag=price_tag, preferred_paths=pref)
-                                    if chosen:
-                                        full = urljoin('https://www.flipkart.com', chosen)
-                                        p = urlparse(full)
-                                        url = urlunparse((p.scheme, p.netloc, p.path, '', '', ''))
-                                except Exception:
-                                    url = None
-                                if os.getenv("SCRAPER_DEBUG", "0") == "1":
-                                    print(f"[SCRAPER] matched card title='{title}' sim={sim} price={val} url={url}")
-                                return (val, url) if url else val
+                            if os.getenv("SCRAPER_DEBUG", "0") == "1":
+                                print(f"[SCRAPER] matched card title='{title}' sim={sim} price={val} url={url}")
+                            return (val, url) if url else val
 
         # fallback: global regex but enforce min_price
         text = soup.get_text()
-        m = re.search(r"₹\s?([\d,]+)", text)
-        if m:
-            price = re.sub(r"[^\d]", "", m.group(1))
-            if price:
-                val = int(price)
-                if val >= min_price:
-                    return val
+        val = _parse_price(text)
+        if val is not None and val >= min_price:
+            return val
 
         if os.getenv("SCRAPER_DEBUG", "0") == "1":
             fname = f"/tmp/flipkart_{query}.html"
@@ -361,10 +380,10 @@ def scrape_croma(product):
                 for ps in price_selectors:
                     el = card.select_one(ps)
                     if el and el.text:
-                        price = re.sub(r"[^\d]", "", el.text)
-                        if price:
-                            val = int(price)
-                            if val >= min_price:
+                        if os.getenv("SCRAPER_DEBUG", "0") == "1":
+                            print(f"[CROMA] selector={ps} text={el.text}")
+                        val = _parse_price(el.text, prefer_currency=True)
+                        if val is not None and val >= min_price:
                                 # try to get link
                                 url = None
                                 try:
@@ -376,11 +395,9 @@ def scrape_croma(product):
                                 return (val, url) if url else val
 
         # fallback regex
-        m = re.search(r"₹\s?([\d,]+)", response.text)
-        if m:
-            val = int(re.sub(r"[^\d]", "", m.group(1)))
-            if val >= min_price:
-                return val
+        m_val = _parse_price(response.text, prefer_currency=True)
+        if m_val is not None and m_val >= min_price:
+            return m_val
 
         return None
     except Exception:
@@ -420,10 +437,8 @@ def scrape_reliance(product):
                 for ps in price_selectors:
                     el = card.select_one(ps)
                     if el and el.text:
-                        price = re.sub(r"[^\d]", "", el.text)
-                        if price:
-                            val = int(price)
-                            if val >= min_price:
+                        val = _parse_price(el.text, prefer_currency=True)
+                        if val is not None and val >= min_price:
                                 # try to get link; prefer product-like anchors for Croma
                                 url = None
                                 try:
@@ -437,12 +452,10 @@ def scrape_reliance(product):
                                     url = None
                                 return (val, url) if url else val
 
-        # fallback: global regex for reliance
-        m = re.search(r"₹\s?([\d,]+)", response.text)
-        if m:
-            val = int(re.sub(r"[^\d]", "", m.group(1)))
-            if val >= min_price:
-                return val
+        # fallback: try to parse any price in the page text
+        m_val = _parse_price(response.text, prefer_currency=True)
+        if m_val is not None and m_val >= min_price:
+            return m_val
 
         return None
     except Exception:

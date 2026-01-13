@@ -11,10 +11,12 @@ except Exception:
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 
-
-@app.before_first_request
-def _init():
+# initialize DB at import-time; avoid using app.before_first_request for older Flask
+try:
     init_db()
+except Exception:
+    # ignore init errors in test environments
+    pass
 
 
 @app.route("/", methods=["GET"])
